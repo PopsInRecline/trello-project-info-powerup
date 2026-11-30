@@ -104,6 +104,8 @@
   .btn-merge{width:100%;padding:12px;background:var(--accent);color:#fff;border:none;border-radius:var(--radius);font-size:14px;font-weight:600;font-family:'DM Sans',sans-serif;cursor:pointer;transition:all .2s;letter-spacing:.2px}
   .btn-merge:hover:not(:disabled){filter:brightness(1.1);transform:translateY(-1px)}
   .btn-merge:disabled{opacity:.4;cursor:not-allowed}
+  .tomorrow-opt{display:flex;align-items:center;gap:7px;margin:0 0 10px;font-size:13px;cursor:pointer;user-select:none}
+  .tomorrow-opt input{width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--accent)}
   .status-bar{margin-top:13px;padding:10px 14px;border-radius:8px;font-size:12px;font-family:'JetBrains Mono',monospace;display:none}
   .status-bar.info{display:block;background:var(--accent-soft);color:var(--accent);border:1px solid rgba(74,108,247,.25)}
   .status-bar.success{display:block;background:var(--success-soft);color:var(--success);border:1px solid rgba(52,211,153,.25)}
@@ -482,6 +484,7 @@
   </div>
   <div class="card">
     <div class="card-title"><span class="num">4</span> Generate Output</div>
+    <label class="tomorrow-opt" title="Date box and filename use tomorrow's date. Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use tomorrow's date</label>
     <button class="btn-merge" id="btnMerge" disabled onclick="doMerge()">Merge &amp; Download PDF</button>
     <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
     <div class="status-bar" id="statusBar"></div>
@@ -2331,6 +2334,23 @@ function checkTplData() {
    or Carlito (open, same widths as Calibri) in the Trello copy, which may
    not ship Calibri.
    Acrobat redraws the box in Calibri whenever it is edited (DA/DS/RC). */
+/* "Use tomorrow's date": the tick is saved with the day it was set, so it lasts until midnight (or untick). */
+const OUT_DATE = {
+  KEY: 'mergeUseTomorrow',
+  ymd(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
+  on() {
+    let v = null; try { v = localStorage.getItem(this.KEY); } catch (e) {}
+    if (v && v !== this.ymd(new Date())) { v = null; try { localStorage.removeItem(this.KEY); } catch (e) {} }
+    const cb = document.getElementById('useTomorrow'); if (cb) cb.checked = !!v;
+    return !!v;
+  },
+  set(on) { try { on ? localStorage.setItem(this.KEY, this.ymd(new Date())) : localStorage.removeItem(this.KEY); } catch (e) {} },
+  /* the date stamped on the output: today, or tomorrow when ticked */
+  get() { const d = new Date(); if (this.on()) d.setDate(d.getDate() + 1); return d; }
+};
+document.addEventListener('DOMContentLoaded', () => OUT_DATE.on());
+window.addEventListener('focus', () => OUT_DATE.on());
+
 const DATE_BOX = {
   W: 19.47, H: 20.41, LEAD: 7.2, SIZE: 6,
   /* template width > 800 pt → 11x17; else 8.5x11.  cx = box center, y0 = box bottom */
@@ -2354,12 +2374,12 @@ const DATE_BOX = {
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   },
   /* add one box to every page (pages are template-sized, unrotated) */
-  addAll(doc, pages, tplW) {
+  addAll(doc, pages, tplW, outDate) {
     const { PDFName, PDFString, PDFNumber } = PDFLib;
     const ctx = doc.context, now = new Date();
     const { cx, y0 } = this.spot(tplW);
     const x0 = +(cx - this.W / 2).toFixed(3), x1 = +(x0 + this.W).toFixed(3), y1 = +(y0 + this.H).toFixed(3);
-    const L = this.lines(now), f = n => n.toFixed(3);
+    const L = this.lines(outDate || now), f = n => n.toFixed(3);
 
     const descD = ctx.obj({
       Type: 'FontDescriptor', FontName: 'Calibri', FontFamily: PDFString.of('Calibri'), Flags: 32,
@@ -3166,6 +3186,7 @@ function writePatchedStream(streamObj, dict, text) {
    ═══════════════════════════════════════════════════════════════════ */
 async function doMerge() {
   const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRef } = PDFLib;
+  const outDate = OUT_DATE.get();   /* today, or tomorrow if "Use tomorrow's date" is ticked */
   const btn    = document.getElementById("btnMerge");
   const status = document.getElementById("statusBar");
   const bar    = document.getElementById("progressBar");
@@ -3870,7 +3891,7 @@ async function doMerge() {
     }
 
     /* Engineer's date box (Acrobat Text Box comment) on every page */
-    try { DATE_BOX.addAll(outDoc, outPages, tplW); }
+    try { DATE_BOX.addAll(outDoc, outPages, tplW, outDate); }
     catch (e) { console.warn('Date box skipped:', e); }
 
     /* ── Set OCG layer visibility ──────────────────────────── */
@@ -3950,7 +3971,7 @@ async function doMerge() {
     const bytes = await outDoc.save({ useObjectStreams: true });
     fill.style.width = "100%";
 
-    const now = new Date();
+    const now = outDate;
     const pad = (n) => String(n).padStart(2, '0');
     // Format: "YYYY-MM-DD <PROJECT_NAME> (<CITY>, <STREET_ADDR_NUM>).pdf"
     // Falls back gracefully if project name or address couldn't be parsed.
@@ -4002,7 +4023,7 @@ async function doMerge() {
     };
     const projName = sanitize(document.getElementById("piName")?.value || "");
     const parsedAddr = (typeof PI !== "undefined" && PI.parseAddress)
-      ? PI.parseAddress(document.getElementById("piAddr")?.value || "")
+      ? piParseAddr(document.getElementById("piAddr")?.value || "")
       : null;
     const city = abbrevCityForFilename(sanitize(parsedAddr?.city || ""));
     const streetNum = sanitize(parsedAddr?.streetNum || "");
@@ -8574,12 +8595,15 @@ const COAST = (() => {
 
   // City-level point + county (for the wind estimate when there's no street
   // number to geocode). Esri only; the caller falls back to FL_MAP.
-  async function geocodeCity(city, state) {
+  // townOnly: the name isn't on any local city list, so only accept a real
+  // city/town/village (Esri "Locality"), never a street, POI or neighbourhood.
+  async function geocodeCity(city, state, townOnly) {
     const j = await getJson(ESRI, {
-      f: "json", maxLocations: "3", outFields: "Addr_type,City,Subregion,Region", forStorage: "false",
+      f: "json", maxLocations: "5", outFields: "Addr_type,Type,City,Subregion,Region", forStorage: "false",
       singleLine: [city, state || "FL"].join(", "),
     }, 12000);
-    const c = (j.candidates || []).find(k => k.score >= 90 && /florida/i.test((k.attributes || {}).Region || k.address || ""));
+    const c = (j.candidates || []).find(k => k.score >= 90 && /florida/i.test((k.attributes || {}).Region || k.address || "")
+      && (!townOnly || (k.attributes.Addr_type === "Locality" && k.attributes.Type !== "Neighborhood")));
     if (!c) return null;
     return { lat: c.location.y, lon: c.location.x, label: c.address, county: c.attributes.Subregion || "" };
   }
@@ -9040,11 +9064,32 @@ const WIND = (() => {
 // Debounced while typing (Nominatim allows ~1 req/s); immediate after
 // extraction. Results are cached per street|city for the session.
 const PI_COAST = { seq: 0, timer: null, cache: new Map() };
+// PI.parseAddress + a bare-city fallback: a city the extractor's list lacks
+// ("Key West, FL" → street "Key W") is still a city if the map knows it.
+function piParseAddr(raw) {
+  const parsed = PI.parseAddress(raw);
+  if (parsed && !parsed.city && !/\d/.test(raw)) {
+    const bare = String(raw).trim().replace(/,?\s*(?:FL|Fla\.?|Florida)?\.?\s*(?:\d{5}(?:-\d{4})?)?\s*$/i, "").trim();
+    if (bare && !bare.includes(",") && FL_MAP.lookupCity(bare)) {
+      const city = piTitleCase(bare);
+      return { street: "", city, streetNum: "", formatted: city };
+    }
+  }
+  return parsed;
+}
 function piCoastQuery() {
-  const parsed = PI.parseAddress(document.getElementById("piAddr").value.trim());
+  const parsed = piParseAddr(document.getElementById("piAddr").value.trim());
   const street = parsed && parsed.street || "", city = parsed && parsed.city || "";
-  const state = city && FL_MAP.lookupCity(city) ? "FL" : "";
-  return { street, city, state, key: (street + "|" + city).toLowerCase() };
+  const state = "FL";   // Florida-only shop: never let a geocoder wander out of state
+  // A bare name on no city list ("Springfield") may still be a Florida town:
+  // the wind estimate looks it up online (towns only).
+  let bare = "";
+  if (!city) {
+    const raw = document.getElementById("piAddr").value.trim();
+    const t = raw.replace(/,?\s*(?:FL|Fla\.?|Florida)?\.?\s*(?:\d{5}(?:-\d{4})?)?\s*$/i, "").trim();
+    if (t.length >= 3 && !/[\d,]/.test(t) && t.split(/\s+/).length <= 4) bare = piTitleCase(t);
+  }
+  return { street, city, bare, state, key: (street + "|" + city).toLowerCase() };
 }
 function piScheduleCoastCheck(immediate) {
   clearTimeout(PI_COAST.timer);
@@ -9127,11 +9172,13 @@ function piWindRc() {
   const v = document.getElementById("riskCategory").value;
   return /^[1-4]$/.test(v) ? +v : 2;   // Auto → estimate at Risk II
 }
-async function piWindCityLoc(city) {
+async function piWindCityLoc(city, townOnly) {
   const k = city.toLowerCase();
   if (!PI_WIND.city.has(k)) {
-    PI_WIND.city.set(k, COAST.geocodeCity(city, "FL").catch(() => null).then(g => {
-      if (g) return g;
+    // undefined = lookup failed (offline?) → retry later; a town-only "no such
+    // town" (null) is a real answer and stays cached.
+    PI_WIND.city.set(k, COAST.geocodeCity(city, "FL", townOnly).then(g => g || (townOnly ? null : undefined), () => undefined).then(g => {
+      if (g !== undefined) return g;
       PI_WIND.city.delete(k);   // not cached: retry next time (may have been offline)
       const c = FL_MAP.lookupCity(city);
       return c ? { lat: c[0], lon: c[1], county: "", label: city + " (city centre)" } : null;
@@ -9146,16 +9193,18 @@ function piScheduleWind(immediate) {
 async function piUpdateWind() {
   const seq = ++PI_WIND.seq;
   const q = piCoastQuery();
-  if (!q.city) { PI_WIND.sugg = null; piRenderWind(); return; }
-  const coast = PI_COAST.cache.get(q.key) || (PI_COAST.last && PI_COAST.last.key === q.key ? PI_COAST.last.st : null);
+  const city = q.city || q.bare, online = !q.city;
+  if (!city) { PI_WIND.sugg = null; piRenderWind(); return; }
+  const coast = online ? null : PI_COAST.cache.get(q.key) || (PI_COAST.last && PI_COAST.last.key === q.key ? PI_COAST.last.st : null);
   let loc = coast && coast.geo;
   if (!loc) {
     if (!PI_WIND.sugg) piRenderWind({ working: true });
-    loc = await piWindCityLoc(q.city);
+    loc = await piWindCityLoc(city, online);
     if (seq !== PI_WIND.seq) return;
   }
-  if (!loc) { PI_WIND.sugg = { none: true, city: q.city }; piRenderWind(); return; }
-  const s = WIND.suggest({ ...loc, city: q.city }, piWindRc());
+  if (!loc) { PI_WIND.sugg = { none: true, city }; piRenderWind(); return; }
+  const s = WIND.suggest({ ...loc, city }, piWindRc());
+  if (online) s.why += ` · town found online: ${loc.label}`;
   // Exposure: D when coastal / barrier island (or the Keys), C when clearly not.
   let exp = null, expWhy = "";
   if (s.keys) { exp = "D"; expWhy = "Florida Keys"; }
@@ -9234,7 +9283,7 @@ function piRefreshMap(immediate) {
   piScheduleCoastCheck(immediate === true);
   piScheduleWind(immediate === true);
   const raw = document.getElementById("piAddr").value;
-  const parsed = PI.parseAddress(raw);
+  const parsed = piParseAddr(raw);
   const city = parsed ? parsed.city : "";
   FL_MAP.render("flMap", "flMapCaption", city);
   const btn = document.getElementById("piAsceBtn");
@@ -9253,7 +9302,7 @@ function piRefreshMap(immediate) {
 // params, the user can enter the address manually on the ASCE side.
 function piOpenAsce() {
   const raw = document.getElementById("piAddr").value;
-  const parsed = PI.parseAddress(raw);
+  const parsed = piParseAddr(raw);
   const geo = piCoastGeo();
   const coords = geo ? [geo.lat, geo.lon] : (parsed && parsed.city ? FL_MAP.lookupCity(parsed.city) : null);
   let url = "https://ascehazardtool.org/";

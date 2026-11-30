@@ -505,7 +505,13 @@ function parseAddress(raw) {
     // ONLY a known city (no street suffix) is zip + city, not a street —
     // without this the whole string is treated as a street and city is lost.
     const zipCityM = /^(3[2-4]\d{3})\s+(.+)$/.exec(parts[0]);
-    if (zipCityM && !STREET_SUFFIX_RX.test(zipCityM[2]) && canonCity(zipCityM[2])) {
+    // A bare known city ("Fernandina Beach, FL" → "Fernandina Beach") is a
+    // city, not a street; the tail-token loop below never tries the WHOLE
+    // string, so without this the city was lost and the wind estimate idle.
+    if (!/\d/.test(parts[0]) && canonCity(parts[0])) {
+      city = parts[0];
+      street = "";
+    } else if (zipCityM && !STREET_SUFFIX_RX.test(zipCityM[2]) && canonCity(zipCityM[2])) {
       city = zipCityM[2];
       street = "";
     } else {
