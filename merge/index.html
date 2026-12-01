@@ -3151,7 +3151,60 @@ const OCStrip = (() => {
     return { layers: off.size, blocks };
   }
 
-  return { strip, plan };
+  /* Fold the showing layers into SRC: every /Properties tag (and XObject
+     /OC) that points at an ON layer is re-pointed at SRC, then those layers
+     leave the catalog. Content streams are not touched (the tags keep their
+     /MCn names, they just mean SRC now). Only ON layers move, so if strip()
+     failed the OFF ones stay hidden. */
+  function fold(ctx, cat, resDict, onRefs, srcRef, skipXObj) {
+    const { PDFName, PDFDict, PDFRef, PDFArray } = PDFLib;
+    const L = o => o instanceof PDFRef ? ctx.lookup(o) : o;
+    const srcKey = srcRef.toString();
+    const on = new Set(onRefs.asArray().map(r => r.toString()).filter(k => k !== srcKey));
+    if (!on.size) return { layers: 0, tags: 0 };
+    const isOn = v => {
+      if (v instanceof PDFRef && on.has(v.toString())) return true;
+      const d = L(v);                                   /* OCMD whose groups all fold */
+      if (!(d instanceof PDFDict) || String(d.get(PDFName.of('Type'))) !== '/OCMD') return false;
+      let g = L(d.get(PDFName.of('OCGs')));
+      const refs = g instanceof PDFArray ? g.asArray() : g ? [d.get(PDFName.of('OCGs'))] : [];
+      return refs.length > 0 && refs.every(r => r instanceof PDFRef && (on.has(r.toString()) || r.toString() === srcKey));
+    };
+    let tags = 0;
+    const seen = new Set();
+    const doResources = res => {
+      const props = L(res && res.get(PDFName.of('Properties')));
+      if (props instanceof PDFDict) for (const [k, v] of [...props.entries()]) if (isOn(v)) { props.set(k, srcRef); tags++; }
+      const xo = L(res && res.get(PDFName.of('XObject')));
+      if (xo instanceof PDFDict) for (const [k, v] of [...xo.entries()]) {
+        if (skipXObj(k.asString().slice(1))) continue;
+        const x = L(v);
+        if (!(x instanceof PDFLib.PDFRawStream)) continue;
+        if (isOn(x.dict.get(PDFName.of('OC')))) { x.dict.set(PDFName.of('OC'), srcRef); tags++; }
+        const key = v.toString(); if (seen.has(key)) continue; seen.add(key);
+        const r = L(x.dict.get(PDFName.of('Resources')));
+        if (r instanceof PDFDict && r !== res) doResources(r);
+      }
+    };
+    doResources(resDict);
+
+    const ocp = L(cat.get(PDFName.of('OCProperties')));
+    if (ocp instanceof PDFDict) {
+      const keep = a => ctx.obj(a.asArray().filter(r => !(r instanceof PDFRef && on.has(r.toString()))));
+      const ocgs = L(ocp.get(PDFName.of('OCGs')));
+      if (ocgs instanceof PDFArray) ocp.set(PDFName.of('OCGs'), keep(ocgs));
+      const d = L(ocp.get(PDFName.of('D')));
+      if (d instanceof PDFDict) {
+        const onA = L(d.get(PDFName.of('ON')));
+        if (onA instanceof PDFArray) d.set(PDFName.of('ON'), keep(onA));
+        d.delete(PDFName.of('AS'));                    /* usage rules name the old layers */
+      }
+      ocp.delete(PDFName.of('Configs'));
+    }
+    return { layers: on.size, tags };
+  }
+
+  return { strip, plan, fold };
 })();
 
 function writePatchedStream(streamObj, dict, text) {
@@ -3950,6 +4003,12 @@ async function doMerge() {
           const st = OCStrip.strip(ctx, cat, resDict, groups, offArr, nm => /^SrcPg\d+$/.test(nm));
           console.log(`Layer strip: ${st.layers} hidden layers removed (${st.blocks} content blocks)`);
         } catch (e) { console.warn('Layer strip skipped (hidden layers stay, switched off):', e); }
+
+        /* Fold the showing template layers into SRC, so SRC is the only layer. */
+        try {
+          const fs = OCStrip.fold(ctx, cat, resDict, onArr, srcOcgRef, nm => /^SrcPg\d+$/.test(nm));
+          console.log(`Layer fold: ${fs.layers} visible layers folded into SRC (${fs.tags} tags)`);
+        } catch (e) { console.warn('Layer fold skipped (visible layers stay separate):', e); }
       }
     }
 
