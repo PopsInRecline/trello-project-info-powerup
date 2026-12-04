@@ -484,7 +484,7 @@
   </div>
   <div class="card">
     <div class="card-title"><span class="num">4</span> Generate Output</div>
-    <label class="tomorrow-opt" title="Date box and filename use the next business day (Fri/Sat/Sun → Monday). Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
+    <label class="tomorrow-opt" title="Date box and filename use the next business day, skipping weekends, New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri and Christmas. Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
     <button class="btn-merge" id="btnMerge" disabled onclick="doMerge()">Merge &amp; Download PDF</button>
     <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
     <div class="status-bar" id="statusBar"></div>
@@ -2345,10 +2345,20 @@ const OUT_DATE = {
     return !!v;
   },
   set(on) { try { on ? localStorage.setItem(this.KEY, this.ymd(new Date())) : localStorage.removeItem(this.KEY); } catch (e) {} },
-  /* the date stamped on the output: today, or the next business day (skips Sat/Sun) when ticked */
+  /* office holidays only: New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri, Christmas (actual dates, no observed days) */
+  holiday(d) {
+    const m = d.getMonth(), day = d.getDate(), wd = d.getDay();
+    if ((m === 0 && day === 1) || (m === 11 && day === 25)) return true;
+    if (m === 4 && wd === 1 && day + 7 > 31) return true;            // last Monday of May
+    if (m === 8 && wd === 1 && day <= 7) return true;                // first Monday of September
+    if (m === 10 && wd === 4 && day >= 22 && day <= 28) return true;  // 4th Thursday of November
+    if (m === 10 && wd === 5 && day >= 23 && day <= 29) return true;  // the Friday after it
+    return false;
+  },
+  /* the date stamped on the output: today, or the next business day (skips weekends + holidays) when ticked */
   get() {
     const d = new Date();
-    if (this.on()) do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    if (this.on()) do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6 || this.holiday(d));
     return d;
   }
 };
