@@ -484,7 +484,7 @@
   </div>
   <div class="card">
     <div class="card-title"><span class="num">4</span> Generate Output</div>
-    <label class="tomorrow-opt" title="Date box and filename use tomorrow's date. Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use tomorrow's date</label>
+    <label class="tomorrow-opt" title="Date box and filename use the next business day (Fri/Sat/Sun → Monday). Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
     <button class="btn-merge" id="btnMerge" disabled onclick="doMerge()">Merge &amp; Download PDF</button>
     <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
     <div class="status-bar" id="statusBar"></div>
@@ -2334,7 +2334,7 @@ function checkTplData() {
    or Carlito (open, same widths as Calibri) in the Trello copy, which may
    not ship Calibri.
    Acrobat redraws the box in Calibri whenever it is edited (DA/DS/RC). */
-/* "Use tomorrow's date": the tick is saved with the day it was set, so it lasts until midnight (or untick). */
+/* "Use next business day's date": the tick is saved with the day it was set, so it lasts until midnight (or untick). */
 const OUT_DATE = {
   KEY: 'mergeUseTomorrow',
   ymd(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
@@ -2345,8 +2345,12 @@ const OUT_DATE = {
     return !!v;
   },
   set(on) { try { on ? localStorage.setItem(this.KEY, this.ymd(new Date())) : localStorage.removeItem(this.KEY); } catch (e) {} },
-  /* the date stamped on the output: today, or tomorrow when ticked */
-  get() { const d = new Date(); if (this.on()) d.setDate(d.getDate() + 1); return d; }
+  /* the date stamped on the output: today, or the next business day (skips Sat/Sun) when ticked */
+  get() {
+    const d = new Date();
+    if (this.on()) do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    return d;
+  }
 };
 document.addEventListener('DOMContentLoaded', () => OUT_DATE.on());
 window.addEventListener('focus', () => OUT_DATE.on());
@@ -3239,7 +3243,7 @@ function writePatchedStream(streamObj, dict, text) {
    ═══════════════════════════════════════════════════════════════════ */
 async function doMerge() {
   const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRef } = PDFLib;
-  const outDate = OUT_DATE.get();   /* today, or tomorrow if "Use tomorrow's date" is ticked */
+  const outDate = OUT_DATE.get();   /* today, or the next business day if that box is ticked */
   const btn    = document.getElementById("btnMerge");
   const status = document.getElementById("statusBar");
   const bar    = document.getElementById("progressBar");
