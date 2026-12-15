@@ -52,6 +52,18 @@
   .tpl-default-tag{position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:9px;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:var(--text-dim)}
   .tpl-btn.active .tpl-default-tag{color:var(--accent)}
   .tpl-btn:disabled{opacity:.4;cursor:not-allowed}
+  /* ── Code edition toggle (FBC 2023 / FBC 2026 built-in templates) ── */
+  .code-edition{margin-left:auto;display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0}
+  .code-edition .code-lbl{font-size:11px;font-weight:600;color:var(--text-dim)}
+  .code-seg{display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  .code-btn{background:var(--surface-2);border:0;padding:6px 12px;font-size:12px;font-weight:600;color:var(--text-dim);font-family:'DM Sans',sans-serif;cursor:pointer;transition:all .15s}
+  .code-btn+.code-btn{border-left:1px solid var(--border)}
+  .code-btn small{font-weight:500;opacity:.75;margin-left:4px}
+  .code-btn:hover{color:var(--text)}
+  .code-btn.active{background:var(--accent-soft);color:var(--accent)}
+  .code-btn:disabled{opacity:.4;cursor:not-allowed}
+  .code-note{font-size:11px;font-weight:500;color:var(--text-dim)}
+  .code-note.manual{color:#e0a030}
   .tpl-picker.tpl-missing{border-color:var(--error);background:rgba(248,113,113,.06)}
   .tpl-error{display:none;font-size:11px;color:var(--error);margin-top:10px;line-height:1.4}
   .tpl-error.visible{display:block}
@@ -296,7 +308,16 @@
     <p>Overlay TEMPLATE seal onto SOURCE drawings (PDF, JPG, PNG) with wind / tornado layer control</p>
   </header>
   <div class="card">
-    <div class="card-title"><span class="num">1</span> PDF Files</div>
+    <div class="card-title"><span class="num">1</span> PDF Files
+      <div class="code-edition" id="codeEdition" title="Which code edition's built-in template (General Notes, wind and tornado layers) this job uses. Defaults by today's date: FBC 2026 from Dec 31, 2026.">
+        <span class="code-lbl">Code edition</span>
+        <div class="code-seg">
+          <button type="button" class="code-btn" id="codeBtn-2023" onclick="selectCode('2023')">FBC 2023<small>8th ed</small></button>
+          <button type="button" class="code-btn" id="codeBtn-2026" onclick="selectCode('2026')">FBC 2026<small>9th ed</small></button>
+        </div>
+        <span class="code-note" id="codeNote"></span>
+      </div>
+    </div>
     <div class="file-row">
       <div class="tpl-picker" id="tplPicker">
         <div class="icon">🔧</div>
@@ -2300,7 +2321,29 @@ function setTpl(b){ templateBytes = b; }
    Templates ship base64-encoded in tpl_data.js so a click loads them
    instantly with no file-picker round trip. */
 const TPL_NAMES = { "17x11": "TEMPLATE — 11×17", "85x11": "TEMPLATE — 8.5×11" };
-let currentTplKey = null;
+let currentTplKey = null;      /* "<size>@<year>", e.g. "17x11@2026" (keys the psf / layer caches) */
+let currentTplSize = '17x11';
+
+/* ── Code edition: which year's built-in templates (FBC 8th ed 2023 / 9th ed 2026).
+   Defaults by today's date — FBC 2026 from Dec 31, 2026, since drawings made
+   that day go out after the new code takes effect. The toggle overrides it for
+   the job at hand (not remembered: every reload starts from the date rule). */
+const CODE_YEARS = ['2023', '2026'];
+const CODE_SWITCH_DATE = new Date(2026, 11, 31);   /* local midnight, Dec 31 2026 */
+function defaultCode() { return new Date() >= CODE_SWITCH_DATE ? '2026' : '2023'; }
+let currentCode = defaultCode();
+function renderCodeToggle() {
+  for (const y of CODE_YEARS) document.getElementById('codeBtn-' + y).classList.toggle('active', y === currentCode);
+  const note = document.getElementById('codeNote'), manual = currentCode !== defaultCode();
+  note.textContent = manual ? `set by hand (today's default: FBC ${defaultCode()})` : 'by date';
+  note.classList.toggle('manual', manual);
+}
+function selectCode(year) {
+  if (year === currentCode) return;
+  currentCode = year;
+  renderCodeToggle();
+  selectTemplate(currentTplSize);
+}
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -2315,23 +2358,25 @@ function b64ToBytes(b64) {
 function checkTplData() {
   const errEl = document.getElementById('tplError');
   const picker = document.getElementById('tplPicker');
-  const missing = (typeof TPL_DATA === 'undefined')
-    ? ['17x11', '85x11']
-    : ['17x11', '85x11'].filter(k => !TPL_DATA[k]);
+  const all = [];
+  for (const y of CODE_YEARS) for (const z of ['17x11', '85x11']) all.push(`${z}@${y}`);
+  const missing = (typeof TPL_DATA === 'undefined') ? all : all.filter(k => !TPL_DATA[k]);
   if (missing.length === 0) {
     errEl.classList.remove('visible');
     picker.classList.remove('tpl-missing');
     return true;
   }
-  const label = missing.map(k => TPL_NAMES[k] || k).join(', ');
+  const label = missing.map(k => { const [z, y] = k.split('@'); return `${TPL_NAMES[z] || z} (FBC ${y})`; }).join(', ');
   errEl.textContent = (typeof TPL_DATA === 'undefined')
     ? '⚠ tpl_data.js failed to load — keep it in the same folder as this HTML file, then reload.'
     : `⚠ Missing built-in template: ${label}. Re-copy tpl_data.js next to this HTML file.`;
   errEl.classList.add('visible');
   picker.classList.add('tpl-missing');
-  document.getElementById('tplBtn-17x11').disabled = missing.includes('17x11');
-  document.getElementById('tplBtn-85x11').disabled = missing.includes('85x11');
-  return false;
+  for (const z of ['17x11', '85x11'])
+    document.getElementById('tplBtn-' + z).disabled = !TPL_DATA || !TPL_DATA[`${z}@${currentCode}`];
+  for (const y of CODE_YEARS)
+    document.getElementById('codeBtn-' + y).disabled = !TPL_DATA || !TPL_DATA[`17x11@${y}`];
+  return !!(typeof TPL_DATA !== 'undefined' && TPL_DATA[`${currentTplSize}@${currentCode}`]);
 }
 
 /* ── Embed fonts the source only references ─────────────────────────
@@ -2665,17 +2710,19 @@ function embedMissingFonts(doc) {
   return report;
 }
 
-async function selectTemplate(key) {
+async function selectTemplate(size) {
+  currentTplSize = size;
+  const key = `${size}@${currentCode}`;
   if (!checkTplData() || !TPL_DATA[key]) return;
   if (key === currentTplKey) return;
   const bytes = b64ToBytes(TPL_DATA[key]);
   setTpl(bytes);
   currentTplKey = key;
 
-  document.getElementById('tplBtn-17x11').classList.toggle('active', key === '17x11');
-  document.getElementById('tplBtn-85x11').classList.toggle('active', key === '85x11');
+  document.getElementById('tplBtn-17x11').classList.toggle('active', size === '17x11');
+  document.getElementById('tplBtn-85x11').classList.toggle('active', size === '85x11');
   document.getElementById('tplPicker').classList.add('loaded');
-  document.getElementById('nameTemplate').textContent = TPL_NAMES[key];
+  document.getElementById('nameTemplate').textContent = `${TPL_NAMES[size]} · FBC ${currentCode}`;
 
   try {
     const doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -10231,7 +10278,8 @@ PagePreview.setResolver(async key => {
   return pgs.length > 1 ? pairedPdfJsPage(pgs[0], pgs[1]) : pgs[0];
 });
 wire("dropSource","fileSource");
-selectTemplate('17x11'); // 11×17 is the default built-in template
+renderCodeToggle();
+selectTemplate('17x11'); // 11×17 is the default built-in template (code edition by date)
 ["signType","windSpeed","exposure","riskCategory","tornado"].forEach(id=>
   document.getElementById(id).addEventListener("change",computeLayers));
 document.getElementById("piAddr").addEventListener("input", piRefreshMap);
