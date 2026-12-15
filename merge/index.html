@@ -540,12 +540,30 @@ function tornadoLayerFor(signType,t){
 /* Tornado design pressure depends on the SIGN TYPE and the tornado design wind
    speed (VT) — NEVER on the wind-load "Pressure 1/2" override. VT is the mph in
    the selected "Tornado" option (e.g. "VT 110mph 1M sf" → 110), keyed below.
-   These match the 4TW/4TM/4TP layer values (FreeStdg calcs, Cf 1.55 / 1.85). */
+   These match the 2026 templates' 4TW/4TM/4TP layer values and the calc
+   workbooks (floor 16×0.6 = 9.6 psf, Cf 1.55 / 1.85). VT < 60 mph: tornado
+   loads not required (no entry; the 2026 50-mph layers print "NOT Required").
+   The 2023 templates still print 16.0 at monument/pylon 80/90 and at 50 mph,
+   so the readout and the override use the value the loaded template prints
+   (TPL_TORN), falling back to this table. */
 const TORNADO_PSF={
-  wall:     {50:'16.0',60:'16.0',70:'16.0',80:'19.2',90:'24.3',100:'30.0',110:'36.2',120:'43.1'},
-  monument: {50:'16.0',60:'16.0',70:'16.0',80:'16.0',90:'16.0',100:'16.2',110:'19.6',120:'23.3'},
-  pylon:    {50:'16.0',60:'16.0',70:'16.0',80:'16.0',90:'16.0',100:'19.3',110:'23.4',120:'27.8'}
+  wall:     {80:'19.2',90:'24.3',100:'30.0',110:'36.2',120:'43.1'},
+  monument: {80:'10.4',90:'13.1',100:'16.2',110:'19.6',120:'23.3'},
+  pylon:    {80:'12.4',90:'15.7',100:'19.3',110:'23.4',120:'27.8'}
 };
+/* Tornado font signature: wall tornado psf that never occur as a wind psf
+   (43.1 does), plus the 2023 templates' 16.0. */
+const TORNADO_SIG_VALUES=[...Object.values(TORNADO_PSF.wall).filter(v=>v!=='43.1'),'16.0'];
+/* The psf the loaded template prints for tornado layer `layer`: a string,
+   null when the layer prints none ("NOT Required"), undefined when the
+   template wasn't scanned (then use TORNADO_PSF). */
+const TPL_TORN={};
+function tornadoPrinted(layer,st,vt){
+  const t=TPL_TORN[currentTplKey];
+  if(t&&layer&&TPL_OCGS[currentTplKey]&&TPL_OCGS[currentTplKey].has(layer)) return t[layer]||null;
+  const tbl=tornadoTableFor(st);
+  return tbl&&tbl[vt]||null;
+}
 /* The VT that each baked template (wall) psf value corresponds to. Only VTs that
    have a 4T-* layer appear here (no VT 60/70 layers exist). */
 const TPL_VT_BY_PSF={'16.0':50,'19.2':80,'24.3':90,'30.0':100,'36.2':110,'43.1':120};
@@ -641,14 +659,17 @@ async function scanTemplatePsf(key,bytes){
     let b;try{b=f&&f.toString()==='/FlateDecode'?pako.inflate(s.contents):s.contents;}catch(e){return'';}
     let t='';for(let i=0;i<b.length;i+=8192)t+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return t;});
   /* tornado font, found the same way doMerge does */
-  const SIG=new Set(Object.values(TORNADO_PSF.wall).filter(v=>v!=='43.1'));let tFont=null;
+  const SIG=new Set(TORNADO_SIG_VALUES);let tFont=null;
   for(const t of texts){const re=/\/(T1_\d+)\s+[\d.]+\s+Tf|\([^\)]*\\261\s*([\d.]+)\s*psf\)/g;let m,lf='';while((m=re.exec(t))){if(m[1])lf=m[1];else if(SIG.has(m[2])){tFont=lf;break;}}if(tFont)break;}
   /* Layer carries across streams (as doMerge's P1/P2 counter does); font resets
      per stream. "±" optional: the 11×17's 3P175Ca2 prints "(53.5 psf)". */
-  const wind={};let layer='';
+  const wind={},torn={};let layer='';
   for(const t of texts){let font='';const re=/\/(T1_\d+)\s+[\d.]+\s+Tf|\/OC\s+\/(MC\d+)\s+BDC|\([^\)]*?(?:\\261\s*)?([\d.]+)\s*psf\)/g;let m;
-    while((m=re.exec(t))){if(m[1])font=m[1];else if(m[2])layer=mcName[m[2]]||'';else if(font!==tFont&&layer)(wind[layer]=wind[layer]||[]).push(m[3]);}}
+    while((m=re.exec(t))){if(m[1])font=m[1];else if(m[2])layer=mcName[m[2]]||'';
+      else if(font!==tFont&&layer)(wind[layer]=wind[layer]||[]).push(m[3]);
+      else if(tFont&&font===tFont&&/^4T/.test(layer))torn[layer]=m[3];}}
   TPL_PSF[key]=wind;
+  if(tFont)TPL_TORN[key]=torn;
 }
 function renderPsf(){
   const el=document.getElementById("psfReadout");if(!el)return;
@@ -661,7 +682,8 @@ function renderPsf(){
   const wind=st==="Wall sign"?`Wind Pressures:  Z4: ${v(p1||baked[0])}   Z5: ${v(p2||baked[1])}`:`Wind Pressure:  ${v(p1||baked[0])}`;
   const vt=(String(r.tornadoOpt||"").match(/^VT (\d+)mph/)||[])[1],tbl=tornadoTableFor(st);
   const tAdj=vt&&tbl?overrideTornadoAdjust():null;   /* override height can change it */
-  const torn=vt&&tbl?v(tAdj?tAdj.to:tbl[vt]):"N/A";
+  const printed=vt&&tbl?tornadoPrinted(r.tornado,st,+vt):null;
+  const torn=vt&&tbl?(tAdj?v(tAdj.to):printed?v(printed):"Not req'd"):"N/A";
   el.innerHTML=`${wind}      |       Tornado:  ${torn}`;
   el.className="psf-readout on";
 }
@@ -711,16 +733,16 @@ function calcWindPsf(st,V,ex,h){
 }
 /* Tornado psf (workbook row 11/13): KzT = 1 up to 200 ft. Wall: KdT 1,
    |GCpT(5) − GCpiT 0.55|; freestanding: KdT 0.8, GT 0.85, Cf. The floor is
-   16.0 psf, as the templates / TORNADO_PSF print (the workbooks use 16×0.6). */
+   16×0.6 = 9.6 psf, as in the workbooks; VT < 60 mph → not required (null). */
 function calcTornadoPsf(st,vt,h){
-  if(!vt||!h) return null;
+  if(!vt||!h||vt<60) return null;
   const kzt=h<=200?1:h>328?0.9:Math.pow((2820-h)/2620,2),qzT=0.00256*kzt*vt*vt*PSF_CALC.asd;
   let p;
   if(st==='Wall sign') p=qzT*1*Math.abs(wallGCp(5,h)-0.55);
   else if(st==='Monument at grade') p=qzT*0.8*0.85*PSF_CALC.cf.monument;
   else if(/Pylon/.test(st)) p=qzT*0.8*0.85*PSF_CALC.cf.pylon;
   else return null;
-  return Math.max(p,16);
+  return Math.max(p,PSF_CALC.min);
 }
 /* The sign height the calc uses: the override height, else the template's. */
 function overrideSignHeight(st){
@@ -729,16 +751,21 @@ function overrideSignHeight(st){
   return h>0?h:PSF_CALC.tplHeight[st];
 }
 /* Tornado psf for the drawing when the override height changes it:
-   {from: template value, to: new value}, else null. */
+   {from: the value the template prints, to: new value}, else null. Only with
+   an override height (without one the template's own value stands, so the
+   2023 templates' 16.0 aren't rewritten). */
 function overrideTornadoAdjust(){
   const st=document.getElementById('signType').value,r=resolve();
   const vt=+((String(r.tornadoOpt||'').match(/^VT (\d+)mph/)||[])[1]||0);
-  const tbl=tornadoTableFor(st);
-  if(!vt||!tbl||!tbl[vt]) return null;
+  if(!vt||!tornadoTableFor(st)) return null;
+  const on=document.getElementById('overrideCheck').checked;
+  if(!(on&&parseFloat(document.getElementById('overrideHeight').value)>0)) return null;
+  const from=tornadoPrinted(r.tornado,st,vt);
+  if(!from) return null;                         /* layer prints "NOT Required" */
   const to=calcTornadoPsf(st,vt,overrideSignHeight(st));
   if(to==null) return null;
   const toS=to.toFixed(1);
-  return toS===tbl[vt]?null:{from:tbl[vt],to:toS};
+  return toS===from?null:{from,to:toS};
 }
 /* Fill Pressure 1/2 from the calc unless the user typed a value (sticky until
    the field is cleared or the override is switched off). */
@@ -3464,7 +3491,7 @@ async function doMerge() {
     {
       /* Signature = tornado psf values that never occur as a wind pressure
          (43.1 is excluded — it appears in both). */
-      const TORNADO_SIG = new Set(Object.values(TORNADO_PSF.wall).filter(v => v !== '43.1'));
+      const TORNADO_SIG = new Set(TORNADO_SIG_VALUES);
       for (let si = 0; si < tplStreamRefs.length && !tornadoFont; si++) {
         const ref = tplStreamRefs[si];
         const streamObj = ref instanceof PDFRef ? ctx.lookup(ref) : ref;
