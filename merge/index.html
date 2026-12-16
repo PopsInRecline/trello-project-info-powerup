@@ -179,6 +179,9 @@
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0}
   .addr-chip:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
   .addr-chip.selected{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+  .addr-chip-pages{margin-left:6px;font-size:.68rem;opacity:.75;font-weight:600}
+  .addr-chip.majority{border-color:var(--warn);color:var(--warn)}
+  .addr-chip.majority.selected{background:var(--accent-soft)}
   /* Page preview pane (beside the page chips) + zoom lightbox */
   .cp-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,46%);gap:12px;align-items:start}
   @media(max-width:700px){.cp-body{grid-template-columns:1fr}}
@@ -196,6 +199,7 @@
   .pi-status{font-size:11px;color:var(--text-dim);padding:8px 12px;background:var(--surface-2);border-radius:6px;display:none;flex:1;min-width:0}
   .pi-status.visible{display:block}
   .pi-status.working{color:var(--accent)}
+  .pi-status.warn{color:var(--warn)}
   .pi-footer{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
   .pi-btn{background:var(--surface-2);color:var(--text-dim);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:12px;font-family:'DM Sans',sans-serif;font-weight:500;cursor:pointer;transition:all .15s}
   .pi-btn:hover{color:var(--text);border-color:var(--accent)}
@@ -7954,9 +7958,23 @@ function extractFromLines(lines, words) {
     let charFragmented = false;
     const pagesToRead = Math.min(pdf.numPages, 2);
     for (let p = 1; p <= pagesToRead; p++) {
+      const pg = await readPageText(pdf, p);
+      if (pg.fragmented) charFragmented = true;
+      allWords.push(...pg.words);
+      allLines.push(...pg.lines);
+      // If page 1 gave meaningful content, stop — otherwise keep reading
+      if (p === 1 && allLines.length > 5) break;
+    }
+    return { lines: allLines, words: allWords, numPages: pdf.numPages, pdf, charFragmented };
+  }
+
+  /* One page's text layer as display-order lines + positioned words. */
+  async function readPageText(pdf, p) {
       const page = await pdf.getPage(p);
       const viewport = page.getViewport({ scale: 1 });
       const content = await page.getTextContent();
+      const allWords = [], allLines = [];
+      let charFragmented = false;
       // Detect char-level fragmentation before building lines.
       // Photoshop / image-converted PDFs place each glyph as its own item
       // with it.width = font bounding-box size (not the glyph advance), so
@@ -7988,10 +8006,42 @@ function extractFromLines(lines, words) {
         const ws = buckets.get(k).slice().sort((a, b) => a.x - b.x);
         allLines.push(ws.map(w => w.s).join(" "));
       }
-      // If page 1 gave meaningful content, stop — otherwise keep reading
-      if (p === 1 && allLines.length > 5) break;
+      return { lines: allLines, words: allWords, fragmented: charFragmented };
+  }
+
+  /* Per-sheet address read. The main extraction only reads page 1 (page 2 if
+     page 1 is near-empty), so a cover sheet carrying the wrong address — a
+     copied title block, the shop's last job — wins outright even when every
+     other sheet and the site plan agree on a different one. Each page is
+     read on its own (text layer only, no OCR) and its winning address kept;
+     the caller groups them so disagreeing sheets show up as chips. */
+  function addrKey(a) {
+    const p = parseAddress(a);
+    const s = ((p && p.formatted) || a).toLowerCase().replace(/[.,#]/g, " ");
+    const m = s.match(/^\s*(\d{1,6}[a-z]?)\s+(.*)$/);
+    if (!m) return s.replace(/\s+/g, " ").trim();
+    const dir = /^(n|s|e|w|ne|nw|se|sw|north|south|east|west)$/;
+    const toks = m[2].split(/[\s–-]+/).filter(Boolean);
+    const words = toks.filter(t => !dir.test(t)).slice(0, 1);
+    return m[1] + " " + words.join(" ");
+  }
+  async function scanPageAddresses(pdf, maxPages = 30) {
+    const n = Math.min(pdf.numPages, maxPages);
+    const groups = new Map();
+    for (let p = 1; p <= n; p++) {
+      let addr = "";
+      try {
+        const pg = await readPageText(pdf, p);
+        if (pg.fragmented || pg.lines.join(" ").length < 20) continue;
+        const r = extractFromLines(pg.lines.map(fixLigatures), pg.words);
+        addr = r && r.address;
+      } catch (e) { continue; }
+      if (!addr) continue;
+      const key = addrKey(addr);
+      if (!groups.has(key)) groups.set(key, { key, address: addr, pages: [] });
+      groups.get(key).pages.push(p);
     }
-    return { lines: allLines, words: allWords, numPages: pdf.numPages, pdf, charFragmented };
+    return { scanned: n, groups: [...groups.values()].sort((a, b) => b.pages.length - a.pages.length || a.pages[0] - b.pages[0]) };
   }
 
   // ── Tesseract: eager script already in <head>; pre-warm worker on load ─────
@@ -8282,8 +8332,13 @@ function extractFromLines(lines, words) {
       s: w.s, x: +w.x.toFixed(1), y: +w.y.toFixed(1),
       xEnd: +(w.xEnd || w.x).toFixed(1), sz: +(w.sz || 8).toFixed(1), h: +(w.h || w.sz || 8).toFixed(1)
     }));
+    let pageAddrs = null;
+    if (data && data.pdf && data.pdf.numPages > 1) {
+      try { pageAddrs = await scanPageAddresses(data.pdf); }
+      catch (e) { console.warn("Per-sheet address scan failed:", e); }
+    }
     return { ...result, numPages: data ? data.numPages : 0, pdfDoc: data ? data.pdf : null,
-             extractedLines: finalLines, extractedWords: storedWords, metadataName };
+             extractedLines: finalLines, extractedWords: storedWords, metadataName, pageAddrs };
   }
 
   // ── PDF metadata fallback: parse Title/Subject for project name when
@@ -8320,7 +8375,7 @@ function extractFromLines(lines, words) {
     }
   }
 
-  return { extract, parseAddress };
+  return { extract, parseAddress, addrKey };
 })();
 
 /* ═══ Florida map ═══════════════════════════════════════════════════
@@ -9472,6 +9527,17 @@ function piSetVisionKey() {
   else { localStorage.removeItem("piVisionKey"); piSetStatus("Vision fallback disabled.", ""); }
 }
 
+/* "sheet 1" / "sheets 2–6, 9"; short form "p2–6" for chip tags. */
+function piPageList(pages, long) {
+  const runs = [];
+  [...pages].sort((a, b) => a - b).forEach(p => {
+    const r = runs[runs.length - 1];
+    if (r && p === r[1] + 1) r[1] = p; else runs.push([p, p]);
+  });
+  const txt = runs.map(([a, b]) => a === b ? `${a}` : `${a}–${b}`).join(", ");
+  return long ? (pages.length > 1 ? "sheets " : "sheet ") + txt : "p" + txt;
+}
+let piAddrMajorityMsg = "";
 async function extractProjectInfo() {
   if (!pageEntries.length) return;
   const card = document.getElementById("projectInfoCard");
@@ -9504,23 +9570,54 @@ async function extractProjectInfo() {
     piMetadataName    = result.metadataName || "";
     piRefreshEdited();
     document.getElementById("piSaveTrainingBtn").disabled = false;
-    // Populate address candidate chips
-    const cands = result.addrCandidates || [];
+    // Populate address candidate chips — the extractor's own candidates plus
+    // one per address found on the individual sheets, each tagged with the
+    // sheets it appears on.
     const candsEl = document.getElementById("piAddrCands");
     candsEl.innerHTML = "";
     candsEl.classList.remove("visible");
-    if (cands.length > 1) {
-      cands.forEach((raw, i) => {
-        const parsed = PI.parseAddress(raw);
-        const label = parsed && parsed.formatted ? parsed.formatted : raw;
+    const chipList = [];   // {label, key, pages}
+    const addChip = (raw, pages) => {
+      const parsed = PI.parseAddress(raw);
+      const label = parsed && parsed.formatted ? parsed.formatted : raw;
+      const key = PI.addrKey(raw);
+      const have = chipList.find(c => c.key === key);
+      if (have) { if (pages && !have.pages) have.pages = pages; return have; }
+      const c = { label, key, pages: pages || null };
+      chipList.push(c);
+      return c;
+    };
+    if (displayAddr) addChip(result.address || displayAddr);
+    const groups = (result.pageAddrs && result.pageAddrs.groups) || [];
+    // the picked address gets its sheet tag; other sheets' addresses come next
+    if (displayAddr) {
+      const g = groups.find(g => g.key === chipList[0].key);
+      if (g) chipList[0].pages = g.pages;
+    }
+    groups.forEach(g => addChip(g.address, g.pages));
+    (result.addrCandidates || []).forEach(raw => addChip(raw));
+    // A different address on more sheets than the picked one (and on 2+ of
+    // them) usually means page 1 carries a stale or copied title block.
+    const pickedPages = chipList[0] && chipList[0].pages ? chipList[0].pages.length : 0;
+    const top = groups[0];
+    const majority = displayAddr && top && top.key !== chipList[0].key &&
+      top.pages.length >= 2 && top.pages.length > pickedPages ? top.key : null;
+    if (chipList.length > 1) {
+      chipList.forEach((c, i) => {
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = "addr-chip" + (i === 0 ? " selected" : "");
-        chip.textContent = label;
-        chip.title = label;
+        chip.className = "addr-chip" + (i === 0 ? " selected" : "") + (c.key === majority ? " majority" : "");
+        chip.textContent = c.label;
+        if (c.pages) {
+          const tag = document.createElement("span");
+          tag.className = "addr-chip-pages";
+          tag.textContent = piPageList(c.pages);
+          chip.appendChild(tag);
+        }
+        chip.title = c.label + (c.pages ? `\nFound on ${piPageList(c.pages, true)}` : "");
         chip.onclick = () => {
-          document.getElementById("piAddr").value = label;
-          candsEl.querySelectorAll(".addr-chip").forEach(c => c.classList.remove("selected"));
+          document.getElementById("piAddr").value = c.label;
+          candsEl.querySelectorAll(".addr-chip").forEach(x => x.classList.remove("selected"));
           chip.classList.add("selected");
           piRefreshMap(true);
           piRefreshEdited();
@@ -9529,11 +9626,16 @@ async function extractProjectInfo() {
       });
       candsEl.classList.add("visible");
     }
+    piAddrMajorityMsg = majority
+      ? `⚠ ${piPageList(top.pages, true).replace(/^s/, "S")} show a different address than the one picked` +
+        (pickedPages ? ` (${piPageList(chipList[0].pages, true)})` : "") + " — click its chip to use it."
+      : "";
     piRefreshMap(true);
     const any = result.name || result.address;
     if (any) {
       const autoCount = (result.nameConf === "auto" ? 1 : 0) + (result.addrConf === "auto" ? 1 : 0);
-      piSetStatus(autoCount === 2
+      if (piAddrMajorityMsg) piSetStatus(piAddrMajorityMsg, "warn");
+      else piSetStatus(autoCount === 2
         ? "✓ Both fields extracted from labels. Please verify before use."
         : "✓ Best-guess extraction. Edit any field that looks wrong.", "");
     } else {
