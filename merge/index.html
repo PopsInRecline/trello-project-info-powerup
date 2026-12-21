@@ -288,6 +288,8 @@
   .cp-mv-b:hover{background:rgba(251,191,36,.15);color:var(--text)}
   .cp-mv-b.cp-rm:hover{background:rgba(248,113,113,.15);color:var(--error)}
   .cp-mv-b.cp-2up{font-size:11px}
+  .cp-mv-b.cp-trim{font-size:11px;opacity:.55}
+  .cp-mv-b.cp-trim.on{opacity:1;color:var(--accent)}
   .cp-page.paired{border-style:double;border-width:3px;padding:3px 8px}
   .cp-page.paired.multi{border-left-width:3px;border-left-style:solid}
   .cp-page.complex{border-color:rgba(251,191,36,.5)}
@@ -501,6 +503,12 @@
             <option value="ccw">All Rotated 90° CCW</option>
             <option value="cw">All Rotated 90° CW</option>
             <option value="none">All Unrotated</option>
+          </select>
+        </div>
+        <div class="field"><label>White Space</label>
+          <select id="trimMode" onchange="onTrimChanged()" title="Drawings printed onto a bigger page than they were drawn for (e.g. an 11×17 layout on letter) have blank bands around them. Trimming them lets the drawing fill the sheet. ✂ on a page chip turns it off for that page.">
+            <option value="auto">Trim when it helps</option>
+            <option value="off">Never trim</option>
           </select>
         </div>
         <div class="placement-dims" id="placementDims"></div>
@@ -1122,6 +1130,7 @@ let rasterDPI      = 300;
 
 /* Rebuild the index-keyed views (and srcInfo) from the ordered page list. */
 function syncDerivedPageState() {
+  applyTrimGeometry();
   pageComplexity = pageEntries.map(e => e.ops);
   rasterPages = new Set(); ocgRasterPages = new Set(); shadingRasterPages = new Set();
   pageEntries.forEach((e, i) => {
@@ -1176,7 +1185,7 @@ function dispDims(p) {
   return (p.rotate === 90 || p.rotate === 270) ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 }
 function makePairEntry(a, b) {
-  const da = dispDims(a), db = dispDims(b);
+  const da = dispDims(fullDims(a)), db = dispDims(fullDims(b));   /* halves are always whole pages */
   const ocg = !!(a.ocg || b.ocg);
   return {
     fileIdx: a.fileIdx, srcPage: a.srcPage, parts: [a, b],
@@ -1200,8 +1209,8 @@ function splitPair(i) {
   onPageOrderChanged();
 }
 /* Portrait letter/A4-sized page, and anything bigger than a letter page */
-function isLetterPage(p) { const d = dispDims(p); return d.h > d.w && d.w <= 640 && d.h <= 860; }
-function isLargePage(p)  { const d = dispDims(p); return Math.max(d.w, d.h) > 900; }
+function isLetterPage(p) { const d = dispDims(fullDims(p)); return d.h > d.w && d.w <= 640 && d.h <= 860; }
+function isLargePage(p)  { const d = dispDims(fullDims(p)); return Math.max(d.w, d.h) > 900; }
 /* Default pairing for a fresh project: when letter-only files (datasheets,
    brochures) come WITH larger drawings and the template is 11×17, put each
    file's consecutive pages two to a sheet. An all-letter project, or a
@@ -1279,6 +1288,134 @@ function pairedPdfJsPage(a, b) {
       return { promise, cancel() { cancelled = true; tasks.forEach(t => { try { t.cancel(); } catch (_) {} }); } };
     }
   };
+}
+
+/* ── White-space trim ──────────────────────────────────────────────
+   Drawings laid out for 11×17 or legal but printed to a letter page come
+   with wide blank bands around them, and the template scales the whole
+   page, blank bands and all. Each page is rendered small (pdf.js, so
+   hidden layers stay hidden) and the box of non-white PIXELS is found.
+   Pixels, not the drawing commands' bounding box: CAD exports paint
+   white-filled shapes that count as content there and stretch the box to
+   the page edges (order 49517: commands say 0.4"–8.1" up the page, ink is
+   only 0.7"–6.9").
+   The box (PDF user space, + TRIM_PAD) is kept as `trimBox` on the page
+   entry. While it is in effect, the entry's w/h ARE the trimmed size and
+   the merge embeds / renders only that box, so placement, rotation and
+   alignment follow with no other change; fullW/fullH keep the page's own
+   size. Never used inside a 2-up sheet (built from full pages) or for
+   extraction (reads the untouched file). trimBox: undefined = not checked
+   yet, null = nothing to trim / check failed. */
+const TRIM_PAD      = 7;     /* pt (~0.1") kept around the ink */
+const TRIM_MIN_GAIN = 1.08;  /* trim only when the drawing then prints ≥8% bigger… */
+const TRIM_MIN_AREA = 0.4;   /* …and the ink covers ≥40% of the page (a lone logo isn't blown up) */
+const TRIM_SCALE    = 0.75;  /* render at 54 dpi for the scan */
+const TRIM_INK      = 240;   /* a pixel with any channel below this is ink */
+let _trimJob = null, _trimToken = 0;
+
+const trimModeOn = () => (document.getElementById('trimMode') || {}).value !== 'off';
+const fullDims = p => ({ w: p.fullW ?? p.w, h: p.fullH ?? p.h, rotate: p.rotate });
+
+/* Fit scale of a w×h page on the template, turned the way it would be by default */
+function trimFitScale(w, h, rotate, textDir) {
+  const tW = tplInfo ? tplInfo.w : 1224, tH = tplInfo ? tplInfo.h : 792;
+  let { w: eW, h: eH } = dispDims({ w, h, rotate });
+  if (autoRotateFor(w, h, rotate, textDir)) [eW, eH] = [eH, eW];
+  return Math.min(tW / eW, tH / eH);
+}
+function trimGain(e) {
+  const t = e.trimBox;
+  if (!t || e.fullW == null) return 1;
+  return trimFitScale(t.w, t.h, e.rotate, e.textDir) / trimFitScale(e.fullW, e.fullH, e.rotate, e.textDir);
+}
+/* Worth trimming at all (shows the ✂ button), whatever the switches say */
+function trimWorth(e) {
+  const t = e.trimBox;
+  return !e.parts && !!t && e.fullW != null &&
+         (t.w * t.h) / (e.fullW * e.fullH) >= TRIM_MIN_AREA && trimGain(e) >= TRIM_MIN_GAIN;
+}
+function trimActive(e) { return !!e && trimModeOn() && !e.trimOff && trimWorth(e); }
+/* w/h follow the trim — run before anything reads page geometry */
+function applyTrimGeometry() {
+  for (const e of pageEntries) {
+    if (e.parts || e.fullW == null) continue;
+    const on = trimActive(e);
+    e.w = on ? e.trimBox.w : e.fullW;
+    e.h = on ? e.trimBox.h : e.fullH;
+  }
+}
+
+/* Box of non-white pixels on one pdf.js page, in PDF user space, padded and
+   kept inside the page's visible box; null when blank or the render fails. */
+async function detectPageTrim(page) {
+  const vp = page.getViewport({ scale: TRIM_SCALE });
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.ceil(vp.width)); c.height = Math.max(1, Math.ceil(vp.height));
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  const task = page.render({ canvasContext: g, viewport: vp });
+  let timer;
+  const done = await Promise.race([
+    task.promise.then(() => true, () => false),
+    new Promise(r => { timer = setTimeout(() => r(false), 8000); })
+  ]);
+  clearTimeout(timer);
+  if (!done) { try { task.cancel(); } catch (_) {} return null; }
+  const W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data;
+  let minX = W, minY = H, maxX = -1, maxY = -1;
+  for (let y = 0; y < H; y++) {
+    let row = y * W * 4;
+    for (let x = 0; x < W; x++, row += 4) {
+      if (d[row] < TRIM_INK || d[row + 1] < TRIM_INK || d[row + 2] < TRIM_INK) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+  /* viewport pixels → PDF points (undoes /Rotate and any CropBox offset) */
+  const [ax, ay] = vp.convertToPdfPoint(minX, minY);
+  const [bx, by] = vp.convertToPdfPoint(maxX + 1, maxY + 1);
+  const [v1, v2, v3, v4] = page.view;   /* CropBox ∩ MediaBox */
+  const L = Math.max(v1, Math.min(ax, bx) - TRIM_PAD), R = Math.min(v3, Math.max(ax, bx) + TRIM_PAD);
+  const B = Math.max(v2, Math.min(ay, by) - TRIM_PAD), T = Math.min(v4, Math.max(ay, by) + TRIM_PAD);
+  if (R - L < 36 || T - B < 36) return null;
+  return { x: L, y: B, w: R - L, h: T - B };
+}
+
+/* Check every not-yet-checked page in the background (the merge waits for it) */
+function startTrimDetection() {
+  const token = ++_trimToken;
+  const todo = pageEntries.flatMap(entryParts).filter(p => p.fullW != null && p.trimBox === undefined);
+  if (!todo.length) { _trimJob = null; return; }
+  _trimJob = (async () => {
+    for (const p of todo) {
+      if (token !== _trimToken) return;
+      try {
+        const pg = await (await getSrcPdfJs(p.fileIdx)).getPage(p.srcPage + 1);
+        p.trimBox = await detectPageTrim(pg);
+      } catch (err) { p.trimBox = null; console.warn('Trim check:', err); }
+    }
+    if (token !== _trimToken) return;
+    _trimJob = null;
+    onTrimChanged();
+    pageEntries.forEach((e, i) => {
+      if (trimWorth(e)) console.log(`Pg ${i + 1}: white space trimmed — ${(e.fullW/72).toFixed(1)}×${(e.fullH/72).toFixed(1)}" → ` +
+        `${(e.trimBox.w/72).toFixed(1)}×${(e.trimBox.h/72).toFixed(1)}", prints ${Math.round((trimGain(e) - 1) * 100)}% bigger` +
+        (trimActive(e) ? '' : ' (off)'));
+    });
+  })();
+}
+function onTrimChanged() {
+  syncDerivedPageState();
+  renderComplexityUI();
+  updatePlacementPreview();
+}
+function toggleTrim(i) {
+  const e = pageEntries[i];
+  if (!e) return;
+  e.trimOff = !e.trimOff;
+  onTrimChanged();
 }
 
 function updateBtn(){
@@ -1370,8 +1507,8 @@ async function analyzeFileComplexity(fileIdx) {
         pages.push({ ops: 0, ocg: false, shading: false, raster: false, w: 612, h: 792, rotate: 0 });
       const cb = page.getCropBox();
       const rotNode = page.node.get(PDFName.of('Rotate'));
-      pages[i].w = cb.width;
-      pages[i].h = cb.height;
+      pages[i].w = pages[i].fullW = cb.width;
+      pages[i].h = pages[i].fullH = cb.height;
       pages[i].rotate = rotNode ? Number(rotNode.toString()) : 0;
     });
 
@@ -1554,8 +1691,15 @@ function renderComplexityUI() {
     const isPair     = parts.length > 1;
     const next       = pageEntries[i + 1];
     const canPair    = !isPair && next && !next.parts;
+    const canTrim    = trimModeOn() && trimWorth(e);
+    const isTrimmed  = trimActive(e);
+    const trimNote   = !canTrim ? ''
+      : `\nWhite space ${isTrimmed ? 'trimmed' : 'NOT trimmed (✂ to trim)'}: ` +
+        `${(e.fullW/72).toFixed(1)}×${(e.fullH/72).toFixed(1)}" page → ${(e.trimBox.w/72).toFixed(1)}×${(e.trimBox.h/72).toFixed(1)}" drawing, ` +
+        `prints ${Math.round((trimGain(e) - 1) * 100)}% bigger`;
     const btn = document.createElement('div');
     btn.className = 'cp-page' +
+      (isTrimmed ? ' trimmed' : '') +
       (isComplex ? ' complex' : '') +
       (isRaster  ? ' raster'  : '') +
       (multi     ? ' multi'   : '') +
@@ -1566,7 +1710,7 @@ function renderComplexityUI() {
                    : isShading ? '\nShading/pattern detected (rasterize if save fails)'
                    : '';
     const srcDesc = parts.map(p => `${(srcFiles[p.fileIdx] || {}).name || '?'} — page ${p.srcPage + 1}`).join('\n+ ');
-    btn.title = `${isPair ? '2-up sheet:\n' : ''}${srcDesc}\n${count.toLocaleString()} drawing operators${autoNote}\n` +
+    btn.title = `${isPair ? '2-up sheet:\n' : ''}${srcDesc}\n${count.toLocaleString()} drawing operators${autoNote}${trimNote}\n` +
                 `Click to toggle raster · drag to reorder`;
     const srcTag = parts.map((p, k) =>
       (k && p.fileIdx === parts[0].fileIdx) ? `${p.srcPage + 1}` : `f${p.fileIdx + 1}·p${p.srcPage + 1}`).join('+');
@@ -1587,6 +1731,9 @@ function renderComplexityUI() {
       `<span class="cp-mv">` +
         `<button type="button" class="cp-mv-b" data-act="left"  title="Move earlier">◀</button>` +
         `<button type="button" class="cp-mv-b" data-act="right" title="Move later">▶</button>` +
+        (canTrim ? `<button type="button" class="cp-mv-b cp-trim${isTrimmed ? ' on' : ''}" data-act="trim" title="${isTrimmed
+            ? 'White space trimmed — click to place the whole page instead'
+            : 'Trim the blank margins so the drawing fills the sheet'}">✂</button>` : '') +
         (isPair  ? `<button type="button" class="cp-mv-b cp-2up" data-act="split" title="Split back into two sheets">⇹</button>`
          : canPair ? `<button type="button" class="cp-mv-b cp-2up" data-act="pair" title="Put this page and the next one on one sheet (2-up)">⧉</button>` : '') +
         `<button type="button" class="cp-mv-b cp-rm" data-act="rm" title="Remove this page">✕</button>` +
@@ -1602,6 +1749,7 @@ function renderComplexityUI() {
         if (act === 'rm')    removePage(i);
         if (act === 'pair')  pairWithNext(i);
         if (act === 'split') splitPair(i);
+        if (act === 'trim')  toggleTrim(i);
         return;
       }
       e.raster = !e.raster;
@@ -2150,6 +2298,7 @@ async function ldSources(fileList) {
   renderComplexityUI();
   updateBtn();
   updatePlacementPreview();
+  startTrimDetection();   /* background; the merge waits for it */
 
   combinedDirty = true;
   await ensureCombined();
@@ -2299,6 +2448,7 @@ async function addPairedPage(out, e, docFor) {
    can repopulate without the panel flashing empty in between). */
 function resetSourceState() {
   srcFiles = []; pageEntries = []; _srcPdfJs.clear();
+  _trimToken++; _trimJob = null;   /* a running white-space check belongs to the old project */
   sourceBytes = null; srcInfo = null; combinedDirty = false;
   _lastAutoGeom = '';   // a new project always re-derives rotation/alignment
   PagePreview.clearCache();
@@ -2740,6 +2890,7 @@ async function selectTemplate(size) {
     try { await scanTemplatePsf(key, bytes); } catch (e) { console.warn('Template psf scan:', e); }
   }
   computeLayers();   /* tornado layer name depends on the template (TPL_OCGS); also renders psf + button */
+  if (pageEntries.length) { syncDerivedPageState(); renderComplexityUI(); }   /* whether a trim helps depends on the template */
   updatePlacementPreview();
 }
 
@@ -2808,7 +2959,15 @@ function updatePlacementPreview() {
   dims.innerHTML = `Template: <span class="val">${(tW/72).toFixed(1)}" × ${(tH/72).toFixed(1)}"</span> (${tplInfo.pages} pg)<br>` +
     `Source: <span class="val">${(sW/72).toFixed(1)}" × ${(sH/72).toFixed(1)}"</span>${doRotate ? ` (rotated ${rotLabel(doRotate)})` : ''} (${srcInfo.pages} pg)<br>` +
     `Scale: <span class="val">${(pdfScale * 100).toFixed(1)}%</span>  Align: <span class="val">${align}</span>` +
-    pageAlignSummary();
+    pageAlignSummary() + trimSummary();
+}
+
+/* "White space trimmed: p1 (+32%)" — pages whose blank margins are cut off */
+function trimSummary() {
+  const on = [];
+  pageEntries.forEach((e, i) => { if (trimActive(e)) on.push(`p${i + 1} (+${Math.round((trimGain(e) - 1) * 100)}%)`); });
+  if (_trimJob) return '<br>Checking for white space…';
+  return on.length ? `<br>White space trimmed: <span class="val">${on.join(', ')}</span>` : '';
 }
 
 function rotLabel(deg) { return deg > 0 ? '90° CCW' : '90° CW'; }
@@ -3352,6 +3511,7 @@ async function doMerge() {
     fill.style.width = "12%"; status.textContent = "Combining source pages…";
     await ensureCombined();   /* applies any reordering done in the panel */
     if (!sourceBytes) throw new Error("No source pages loaded");
+    if (_trimJob) { status.textContent = "Checking for white space…"; await _trimJob; }
     fill.style.width = "15%"; status.textContent = "Parsing PDFs…";
     const outDoc = await PDFDocument.load(templateBytes.slice(0));
     const srcDoc = await PDFDocument.load(sourceBytes);
@@ -3915,7 +4075,11 @@ async function doMerge() {
       /* Use CropBox rather than MediaBox so Acrobat-cropped PDFs are scaled
          against their visible area, not the original uncropped size.
          CropBox defaults to MediaBox when not explicitly set. */
-      const srcCrop = srcPage.getCropBox();
+      /* A page whose blank margins are trimmed is embedded / rendered by its
+         trim box instead (same PDF user space as the CropBox). */
+      const trimBox = trimActive(pageEntries[i]) ? pageEntries[i].trimBox : null;
+      const srcCrop = trimBox ? { x: trimBox.x, y: trimBox.y, width: trimBox.w, height: trimBox.h }
+                              : srcPage.getCropBox();
       const srcW = srcCrop.width;
       const srcH = srcCrop.height;
 
@@ -3957,10 +4121,19 @@ async function doMerge() {
         const dpiFactor  = Math.min(1, scale);
         const pdfJsPage  = await getSrcPdfJsPage(i);
         const dpiScale   = (rasterDPI / 72) * dpiFactor;
-        const renderVp   = pdfJsPage.getViewport({ scale: dpiScale });
+        let renderVp     = pdfJsPage.getViewport({ scale: dpiScale });
+        let cvsW = renderVp.width, cvsH = renderVp.height;
+        if (trimBox) {
+          /* Render only the trimmed area: shift the viewport so the box's
+             top-left lands at 0,0 and size the canvas to the box. */
+          const r = renderVp.convertToViewportRectangle([trimBox.x, trimBox.y, trimBox.x + trimBox.w, trimBox.y + trimBox.h]);
+          cvsW = Math.abs(r[2] - r[0]); cvsH = Math.abs(r[3] - r[1]);
+          renderVp = pdfJsPage.getViewport({ scale: dpiScale, offsetX: -Math.min(r[0], r[2]), offsetY: -Math.min(r[1], r[3]) });
+          console.log(`Page ${i}: raster trimmed to ${cvsW.toFixed(0)}×${cvsH.toFixed(0)} px`);
+        }
         const renderCvs  = document.createElement('canvas');
-        renderCvs.width  = Math.round(renderVp.width);
-        renderCvs.height = Math.round(renderVp.height);
+        renderCvs.width  = Math.round(cvsW);
+        renderCvs.height = Math.round(cvsH);
         await pdfJsPage.render({ canvasContext: renderCvs.getContext('2d'), viewport: renderVp }).promise;
 
         /* User-requested 90° turn — apply on a fresh canvas (y points down,
