@@ -517,7 +517,11 @@ function parseAddress(raw) {
     } else {
     // Try to split on the LAST street suffix — handles "201 E Boynton
     // Beach Blvd Boynton Beach" where there's no comma.
-    const split = splitOnLastStreetSuffix(parts[0]);
+    // An explicit " – " separator wins: the early dash split above is skipped
+    // when a comma or ANY 5-digit number (even a house number) is present, so
+    // "17190 Front Beach Rd – Panama City Beach" gets here with its dash intact.
+    const dash = /^(\d.*?)\s+[–—]\s+([A-Za-z][A-Za-z.' -]*)$/.exec(parts[0]);
+    const split = dash ? [dash[1], dash[2]] : splitOnLastStreetSuffix(parts[0]);
     if (split) { [street, city] = split; }
     else street = parts[0];
     }
@@ -526,6 +530,9 @@ function parseAddress(raw) {
     street = parts.join(", ");
   }
   street = dedupStreet(abbreviateStreet(titleAddrPart(dropDots(stripSuite(street).replace(/,\s*$/, "").trim()))));
+  // The separator itself is never part of the city (canonCity only hid this for
+  // cities on KNOWN_CITIES).
+  city = city.replace(/^[\s\-–—,]+/, "");
   city = titleAddrPart(dropDots(expandCity(city)));
   { const cc = canonCity(city); if (cc) city = titleAddrPart(expandCity(cc));
     else if (city && street) {
