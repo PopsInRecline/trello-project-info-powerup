@@ -517,7 +517,7 @@
   </div>
   <div class="card">
     <div class="card-title"><span class="num">4</span> Generate Output</div>
-    <label class="tomorrow-opt" title="Date box and filename use the next business day, skipping weekends, New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri and Christmas. Stays ticked until midnight or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
+    <label class="tomorrow-opt" title="Date box and filename use the next business day, skipping weekends, New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri and Christmas. Stays ticked until midnight Eastern or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
     <button class="btn-merge" id="btnMerge" disabled onclick="doMerge()">Merge &amp; Download PDF</button>
     <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
     <div class="status-bar" id="statusBar"></div>
@@ -2560,17 +2560,24 @@ function checkTplData() {
    or Carlito (open, same widths as Calibri) in the Trello copy, which may
    not ship Calibri.
    Acrobat redraws the box in Calibri whenever it is edited (DA/DS/RC). */
-/* "Use next business day's date": the tick is saved with the day it was set, so it lasts until midnight (or untick). */
+/* "Use next business day's date": the tick is saved with the day it was set, so it lasts until midnight (or untick).
+   All days here are US Eastern, whatever time zone the PC is set to. */
 const OUT_DATE = {
   KEY: 'mergeUseTomorrow',
   ymd(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
+  /* the current Eastern calendar day, as a local-noon Date so the plain getters below read it back unchanged */
+  today() {
+    const p = {};
+    for (const x of new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date())) p[x.type] = +x.value;
+    return new Date(p.year, p.month - 1, p.day, 12);
+  },
   on() {
     let v = null; try { v = localStorage.getItem(this.KEY); } catch (e) {}
-    if (v && v !== this.ymd(new Date())) { v = null; try { localStorage.removeItem(this.KEY); } catch (e) {} }
+    if (v && v !== this.ymd(this.today())) { v = null; try { localStorage.removeItem(this.KEY); } catch (e) {} }
     const cb = document.getElementById('useTomorrow'); if (cb) cb.checked = !!v;
     return !!v;
   },
-  set(on) { try { on ? localStorage.setItem(this.KEY, this.ymd(new Date())) : localStorage.removeItem(this.KEY); } catch (e) {} },
+  set(on) { try { on ? localStorage.setItem(this.KEY, this.ymd(this.today())) : localStorage.removeItem(this.KEY); } catch (e) {} },
   /* office holidays only: New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri, Christmas (actual dates, no observed days) */
   holiday(d) {
     const m = d.getMonth(), day = d.getDate(), wd = d.getDay();
@@ -2583,13 +2590,14 @@ const OUT_DATE = {
   },
   /* the date stamped on the output: today, or the next business day (skips weekends + holidays) when ticked */
   get() {
-    const d = new Date();
+    const d = this.today();
     if (this.on()) do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6 || this.holiday(d));
     return d;
   }
 };
 document.addEventListener('DOMContentLoaded', () => OUT_DATE.on());
 window.addEventListener('focus', () => OUT_DATE.on());
+setInterval(() => OUT_DATE.on(), 60000);   /* clears the tick at midnight even if the page just sits open */
 
 const DATE_BOX = {
   W: 19.47, H: 20.41, LEAD: 7.2, SIZE: 6,
