@@ -269,10 +269,17 @@
   .cp-hdr-btns{display:flex;gap:6px;flex-wrap:wrap}
   .cp-files{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border)}
   .cp-file{display:flex;align-items:center;gap:8px;padding:4px 9px;border-radius:5px;border:1px solid var(--border);border-left:3px solid var(--border);background:var(--surface);font-size:11px;font-family:'JetBrains Mono',monospace;max-width:100%}
-  .cp-file-name{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+  .cp-file-name{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px}
   .cp-file-n{color:var(--text-dim);font-size:10px;white-space:nowrap}
   .cp-file-x{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:11px;padding:0 2px;line-height:1}
   .cp-file-x:hover{color:var(--error)}
+  .cp-file{cursor:grab;user-select:none}
+  .cp-file:active{cursor:grabbing}
+  .cp-file.dragging{opacity:.35}
+  .cp-file.drop-l{box-shadow:-3px 0 0 0 var(--warn)}
+  .cp-file.drop-r{box-shadow:3px 0 0 0 var(--warn)}
+  .cp-file .cp-mv{margin-left:0}
+  .cp-file .cp-mv-b:disabled{opacity:.25;cursor:default;background:none}
   .cp-pages{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
   .cp-page{display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);cursor:pointer;font-size:12px;font-family:'JetBrains Mono',monospace;transition:border-color .15s,background .15s;user-select:none}
   .cp-page.multi{border-left-width:3px}
@@ -1204,9 +1211,13 @@ function pairWithNext(i) {
 function splitPair(i) {
   const e = pageEntries[i];
   if (!e || !e.parts) return;
-  e.parts.forEach(p => { p.raster = e.raster || p.ocg; p.lg = e.lg; });
-  pageEntries.splice(i, 1, ...e.parts);
+  pageEntries.splice(i, 1, ...splitParts(e));
   onPageOrderChanged();
+}
+/* The two halves of a 2-up sheet as pages again, keeping the sheet's settings */
+function splitParts(e) {
+  e.parts.forEach(p => { p.raster = e.raster || p.ocg; p.lg = e.lg; });
+  return e.parts;
 }
 /* Portrait letter/A4-sized page, and anything bigger than a letter page */
 function isLetterPage(p) { const d = dispDims(fullDims(p)); return d.h > d.w && d.w <= 640 && d.h <= 860; }
@@ -1635,11 +1646,35 @@ function resetPageOrder() {
   onPageOrderChanged();
 }
 
+/* ── Whole-file ordering (the file chips) ──
+   The chips' order is read from the pages themselves — by where each file
+   first appears — so it can't disagree with the page list. */
+function currentFileOrder() {
+  return [...new Set(pageEntries.flatMap(entryParts).map(p => p.fileIdx))];
+}
+/* Move one file to insertion slot `to` (0..length) and regroup EVERY page by
+   file, each file back in its own page order: this overrides any page-by-page
+   reordering. Removed pages stay removed and 2-up sheets stay together, except
+   a sheet shared by two files, which is split so each page joins its file. */
+function moveFileTo(fileIdx, to) {
+  const order = currentFileOrder(), from = order.indexOf(fileIdx);
+  if (from < 0) return;
+  if (to > from) to--;                       /* account for the removal shift */
+  order.splice(from, 1);
+  order.splice(Math.max(0, Math.min(to, order.length)), 0, fileIdx);
+  const rank = new Map(order.map((fi, k) => [fi, k]));
+  pageEntries = pageEntries.flatMap(e =>
+    e.parts && e.parts.some(p => p.fileIdx !== e.parts[0].fileIdx) ? splitParts(e) : [e]);
+  pageEntries.sort((a, b) => (rank.get(a.fileIdx) - rank.get(b.fileIdx)) || (a.srcPage - b.srcPage));
+  onPageOrderChanged();
+}
+
 /* One accent hue per source file, used on the legend and the page chips */
 const CP_HUES = [45, 199, 271, 152, 0, 320, 96, 240];
 const cpHue = fi => CP_HUES[fi % CP_HUES.length];
 
 let cpDragFrom = null;
+let cpDragFile = null;   /* fileIdx of the file chip being dragged */
 
 function renderComplexityUI() {
   const panel = document.getElementById('complexityPanel');
@@ -1652,23 +1687,63 @@ function renderComplexityUI() {
   panel.classList.add('visible');
   const multi = activeFileCount() > 1;
 
-  /* ── File legend (only meaningful with more than one source) ── */
+  /* ── File chips: legend + whole-file reorder (only with more than one source) ── */
   cpFls.innerHTML = '';
   cpFls.style.display = multi ? 'flex' : 'none';
   if (multi) {
-    srcFiles.forEach((f, fi) => {
+    currentFileOrder().forEach((fi, pos, order) => {
+      const f = srcFiles[fi];
       const n = pageEntries.flatMap(entryParts).filter(p => p.fileIdx === fi).length;
-      if (!n) return;
       const chip = document.createElement('div');
       chip.className = 'cp-file';
       chip.style.borderLeftColor = `hsl(${cpHue(fi)} 85% 58%)`;
-      chip.innerHTML = `<span class="cp-file-name"></span>` +
+      chip.draggable = true;
+      chip.innerHTML = `<span class="cp-grip">⠿</span>` +
+                       `<span class="cp-file-name"></span>` +
                        `<span class="cp-file-n">${n} pg</span>` +
+                       `<span class="cp-mv">` +
+                         `<button type="button" class="cp-mv-b" data-act="left"  title="Move this file earlier"${pos ? '' : ' disabled'}>◀</button>` +
+                         `<button type="button" class="cp-mv-b" data-act="right" title="Move this file later"${pos < order.length - 1 ? '' : ' disabled'}>▶</button>` +
+                       `</span>` +
                        `<button type="button" class="cp-file-x" title="Remove this file">✕</button>`;
       const nameEl = chip.querySelector('.cp-file-name');
       nameEl.textContent = f.name;
-      nameEl.title = f.name;
+      nameEl.title = `${f.name}\nDrag to move the whole file · regroups all pages by file`;
       chip.querySelector('.cp-file-x').addEventListener('click', () => removeSourceFile(fi));
+      chip.querySelector('[data-act=left]').addEventListener('click',  () => moveFileTo(fi, pos - 1));
+      chip.querySelector('[data-act=right]').addEventListener('click', () => moveFileTo(fi, pos + 2));
+
+      /* ── Drag to reorder whole files ── */
+      const clearMarks = () => cpFls.querySelectorAll('.cp-file').forEach(c =>
+        c.classList.remove('dragging', 'drop-l', 'drop-r'));
+      const isAfter = ev => {
+        const r = chip.getBoundingClientRect();
+        return ev.clientX > r.left + r.width / 2;
+      };
+      chip.addEventListener('dragstart', ev => {
+        cpDragFile = fi;
+        chip.classList.add('dragging');
+        PagePreview.hide();
+        ev.dataTransfer.effectAllowed = 'move';
+        try { ev.dataTransfer.setData('text/plain', f.name); } catch(_) {}
+      });
+      chip.addEventListener('dragend', () => { cpDragFile = null; clearMarks(); });
+      chip.addEventListener('dragover', ev => {
+        if (cpDragFile === null || cpDragFile === fi) return;
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = 'move';
+        const after = isAfter(ev);
+        chip.classList.toggle('drop-r',  after);
+        chip.classList.toggle('drop-l', !after);
+      });
+      chip.addEventListener('dragleave', () => chip.classList.remove('drop-l', 'drop-r'));
+      chip.addEventListener('drop', ev => {
+        if (cpDragFile === null || cpDragFile === fi) return;   /* dropped on itself = cancel */
+        ev.preventDefault(); ev.stopPropagation();
+        const moving = cpDragFile;
+        cpDragFile = null;
+        moveFileTo(moving, pos + (isAfter(ev) ? 1 : 0));
+      });
       cpFls.appendChild(chip);
     });
   }
