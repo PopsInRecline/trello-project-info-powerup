@@ -118,11 +118,30 @@
   .btn-merge:disabled{opacity:.4;cursor:not-allowed}
   .tomorrow-opt{display:flex;align-items:center;gap:7px;margin:0 0 10px;font-size:13px;cursor:pointer;user-select:none}
   .tomorrow-opt input{width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--accent)}
+  .out-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;margin:0 0 10px}
+  .out-row .tomorrow-opt{margin:0}
+  /* Sign type for the filename: pick from the list or type anything */
+  .stype{display:flex;align-items:center;gap:8px;margin-left:auto}
+  .stype>label{font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.3px;white-space:nowrap}
+  .stype-box{position:relative;width:200px}
+  .stype-box input{width:100%;box-sizing:border-box;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px 30px 8px 11px;font-size:13px;color:var(--text);font-family:'DM Sans',sans-serif;transition:border-color .2s}
+  .stype-box input:focus{outline:none;border-color:var(--accent)}
+  .stype-box.trim input{border-color:var(--warn)}
+  .stype-box input::placeholder{color:var(--text-dim);opacity:.6}
+  .stype-x{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;background:none;border:none;color:var(--text-dim);font-size:12px;cursor:pointer;padding:0}
+  .stype-x:hover{color:var(--text)}
+  .stype-list{display:none;position:absolute;bottom:calc(100% + 4px);right:0;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:6px 0;z-index:200;box-shadow:0 6px 16px rgba(0,0,0,.18)}
+  .stype-box.open .stype-list{display:flex}
+  .stype-list ul{list-style:none;margin:0;padding:0 6px}
+  .stype-list ul+ul{border-left:1px solid var(--border)}
+  .stype-list li{padding:4px 14px 4px 9px;border-radius:5px;font-size:13px;color:var(--text);cursor:pointer;white-space:nowrap}
+  .stype-list li:hover,.stype-list li.hl{background:var(--accent-soft)}
+  .stype-list li.sel{color:var(--accent);font-weight:600}
   .status-bar{margin-top:13px;padding:10px 14px;border-radius:8px;font-size:12px;font-family:'JetBrains Mono',monospace;display:none}
   .status-bar.info{display:block;background:var(--accent-soft);color:var(--accent);border:1px solid rgba(74,108,247,.25)}
   .status-bar.success{display:block;background:var(--success-soft);color:var(--success);border:1px solid rgba(52,211,153,.25)}
   .status-bar.error{display:block;background:rgba(248,113,113,.1);color:var(--error);border:1px solid rgba(248,113,113,.25)}
-  .download-link{display:inline-flex;align-items:center;gap:6px;margin-top:7px;color:var(--success);font-weight:600;font-size:13px;text-decoration:none;font-family:'DM Sans',sans-serif}
+  .download-link{display:inline-flex;align-items:center;gap:6px;margin-top:7px;color:var(--success);font-weight:600;font-size:13px;text-decoration:none;white-space:pre-wrap;font-family:'DM Sans',sans-serif}
   .download-link:hover{text-decoration:underline}
   .progress-bar{width:100%;height:4px;background:var(--surface-2);border-radius:2px;margin-top:9px;overflow:hidden;display:none}
   .progress-bar.active{display:block}
@@ -524,7 +543,17 @@
   </div>
   <div class="card">
     <div class="card-title"><span class="num">4</span> Generate Output</div>
-    <label class="tomorrow-opt" title="Date box and filename use the next business day, skipping weekends, New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri and Christmas. Stays ticked until midnight Eastern or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
+    <div class="out-row">
+      <label class="tomorrow-opt" title="Date box and filename use the next business day, skipping weekends, New Year's, Memorial Day, Labor Day, Thanksgiving Thu+Fri and Christmas. Stays ticked until midnight Eastern or until you untick it."><input type="checkbox" id="useTomorrow" onchange="OUT_DATE.set(this.checked)"> Use next business day's date</label>
+      <div class="stype" title="Added to the end of the filename: &quot;…, ChanLtrs.pdf&quot;. Pick from the list, edit it (e.g. &quot;N ChanLtrs&quot;), or type anything. Leave blank to add nothing. Clears when a new project is loaded.">
+        <label for="outSignType">Sign type in filename</label>
+        <div class="stype-box" id="stypeBox">
+          <input type="text" id="outSignType" placeholder="Pick or type…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="stypeList">
+          <button type="button" class="stype-x" id="stypeBtn" tabindex="-1" aria-label="Show sign types">▾</button>
+          <div class="stype-list" id="stypeList" role="listbox"></div>
+        </div>
+      </div>
+    </div>
     <button class="btn-merge" id="btnMerge" disabled onclick="doMerge()">Merge &amp; Download PDF</button>
     <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
     <div class="status-bar" id="statusBar"></div>
@@ -2528,6 +2557,7 @@ function resetSourceState() {
   _lastAutoGeom = '';   // a new project always re-derives rotation/alignment
   PagePreview.clearCache();
   LG.reset();           // …and one set of Layer Settings
+  SIGN_TYPE.set('');    // …and no sign type, so the last job's never carries over
   syncDerivedPageState();
 }
 
@@ -2671,6 +2701,84 @@ const OUT_DATE = {
   }
 };
 document.addEventListener('DOMContentLoaded', () => OUT_DATE.on());
+
+/* Sign type appended to the output filename after ", ". One box: pick from the
+   list or type over it. Four sections, each its own column: wall signs,
+   standing/suspended/projecting, freestanding, drive-thru.
+   "Cab/Face/Ltrs" entries are meant to be trimmed after picking; the box stays
+   amber while a slash is left, and a leftover slash (illegal in a filename)
+   is written as "+". */
+const SIGN_TYPE = {
+  SECTIONS: [
+    ['ChanLtrs', 'FCOLtrs', 'Raceway', 'Cabinet', 'Panel', 'ChanLogo', 'Ltrset', 'Logo+Ltrs', 'Backer'],
+    ['StdgLtrs', 'StdgLtrset', 'StdgRW', 'SuspLtrset', 'SuspCab', 'ProjLtrset', 'ProjCab'],
+    ['Monument', 'Pylon', 'P+P', 'Dir', 'Mnmt Cab/Face/Ltrs', 'Pylon Cab/Face/Ltrs'],
+    ['OCU', 'OCU+MB', 'Clr Bar', 'MB', 'Presell MB']
+  ],
+  get LIST() { return this.SECTIONS.flat(); },
+  hl: -1,
+  el(id) { return document.getElementById(id); },
+  get() {
+    return this.el('outSignType').value.replace(/\s*\/\s*/g, '+').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '')   // Windows-reserved chars
+      .replace(/\s+/g, ' ').replace(/^[\s,]+|[\s,.]+$/g, '');
+  },
+  /* base name (no extension) → full filename */
+  fileName(base) { const t = this.get(); return `${base}${t ? ', ' + t : ''}.pdf`; },
+  /* a type picked after merging renames the download that is already waiting */
+  changed() {
+    const a = document.querySelector('#downloadArea a.download-link');
+    if (a && a.dataset.base) { a.download = this.fileName(a.dataset.base); a.textContent = `⬇ Download ${a.download}`; }
+    this.paint();
+  },
+  set(v) { this.el('outSignType').value = v; this.changed(); },
+  paint() {
+    const v = this.el('outSignType').value.trim();
+    this.el('stypeBox').classList.toggle('trim', v.includes('/'));
+    this.el('stypeList').querySelectorAll('li').forEach((li, i) => {
+      li.classList.toggle('sel', li.textContent === v);
+      li.classList.toggle('hl', i === this.hl);
+    });
+  },
+  open(on) {
+    this.hl = -1;
+    this.el('stypeBox').classList.toggle('open', on);
+    this.el('outSignType').setAttribute('aria-expanded', on);
+    this.paint();
+  },
+  init() {
+    const inp = this.el('outSignType'), box = this.el('stypeBox'), list = this.el('stypeList');
+    const isOpen = () => box.classList.contains('open');
+    for (const sec of this.SECTIONS) {
+      const ul = document.createElement('ul'); ul.setAttribute('role', 'group'); list.appendChild(ul);
+      for (const t of sec) {
+        const li = document.createElement('li'); li.textContent = t; li.setAttribute('role', 'option'); ul.appendChild(li);
+      }
+    }
+    /* mousedown is cancelled so the box keeps focus while picking */
+    list.addEventListener('mousedown', e => e.preventDefault());
+    list.addEventListener('click', e => { if (e.target.tagName === 'LI') { this.set(e.target.textContent); this.open(false); } });
+    this.el('stypeBtn').addEventListener('mousedown', e => { e.preventDefault(); const o = isOpen(); inp.focus(); this.open(!o); });
+    /* a "Cab/Face/Ltrs" pick is waiting to be trimmed: clicking in just places the cursor (▾ still opens the list) */
+    const trimming = () => inp.value.includes('/');
+    inp.addEventListener('focus', () => { if (!trimming()) { inp.select(); this.open(true); } });
+    inp.addEventListener('click', () => { if (!isOpen() && !trimming()) this.open(true); });
+    inp.addEventListener('blur', () => this.open(false));
+    inp.addEventListener('input', () => { this.open(false); this.changed(); });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen()) this.open(true);
+        const n = this.LIST.length;
+        this.hl = e.key === 'ArrowDown' ? (this.hl + 1) % n : (this.hl <= 0 ? n - 1 : this.hl - 1);
+        this.paint();
+      } else if (e.key === 'Enter') {
+        if (isOpen() && this.hl >= 0) this.set(this.LIST[this.hl]);
+        this.open(false);
+      } else if (e.key === 'Escape' && isOpen()) { e.preventDefault(); this.open(false); }   // Trello's Esc-to-close skips this one
+    });
+  }
+};
+document.addEventListener('DOMContentLoaded', () => SIGN_TYPE.init());
 window.addEventListener('focus', () => OUT_DATE.on());
 setInterval(() => OUT_DATE.on(), 60000);   /* clears the tick at midnight even if the page just sits open */
 
@@ -4434,16 +4542,17 @@ async function doMerge() {
       : null;
     const city = abbrevCityForFilename(sanitize(parsedAddr?.city || ""));
     const streetNum = sanitize(parsedAddr?.streetNum || "");
-    let fname;
+    let fbase;   // always two spaces after the date
     if (projName && city && streetNum) {
-      fname = `${ymd} ${projName} (${city}, ${streetNum}).pdf`;
+      fbase = `${ymd}  ${projName} (${city}, ${streetNum})`;
     } else if (projName && city) {
-      fname = `${ymd} ${projName} (${city}).pdf`;
+      fbase = `${ymd}  ${projName} (${city})`;
     } else if (projName) {
-      fname = `${ymd} ${projName}.pdf`;
+      fbase = `${ymd}  ${projName}`;
     } else {
-      fname = `${ymd} MergedOutput.pdf`;
+      fbase = `${ymd}  MergedOutput`;
     }
+    const fname = SIGN_TYPE.fileName(fbase);
 
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     const mb  = (bytes.length / 1048576).toFixed(1);
@@ -4458,6 +4567,7 @@ async function doMerge() {
     status.title = [...fontReport.exact.map(f => f + ' (exact)'), ...fontReport.substituted,
                     ...fontReport.skipped.map(f => 'not embedded — ' + f)].join('\n');
     dlArea.innerHTML = `<a class="download-link" href="${url}" download="${fname}">⬇ Download ${fname}</a>`;
+    dlArea.firstChild.dataset.base = fbase;
 
   } catch (e) {
     status.className = "status-bar error";
